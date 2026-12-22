@@ -1,0 +1,116 @@
+.shared-page {
+  --accent: #5743d8;
+  --danger: #b3261e;
+  --secondary: #5f6368;
+  --border: #dadce0;
+  --inset: 24px;
+  width: 100%;
+  min-height: 100vh;
+  padding: 12px 16px 56px;
+  background: #eeedfc;
+  color: #202124;
+  font: 400 14px/1.5 Roboto, Arial, sans-serif;
+}
+
+.shared-sheet { max-width: 640px; margin: auto; overflow-wrap: anywhere; }
+.shared-intro, .shared-question {
+  margin-bottom: 12px;
+  padding: 24px var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: white;
+}
+
+.shared-intro { border-top: 10px solid var(--accent); padding-top: 16px; }
+.shared-intro h1 { margin: 0; font-size: 32px; line-height: 1.25; font-weight: 400; }
+.shared-intro p { margin: 12px 0 0; white-space: pre-wrap; }
+.shared-storage, .shared-required {
+  margin-inline: calc(-1 * var(--inset));
+  padding: 12px var(--inset);
+  border-top: 1px solid var(--border);
+}
+.shared-storage { margin-top: 18px; color: var(--secondary); font-size: 13px; }
+.shared-storage:last-child, .shared-required { margin-bottom: -24px; }
+.shared-required, .shared-page .required-mark { color: var(--danger); }
+
+.shared-question > label { display: block; font-size: 16px; }
+.shared-question .field-hint { margin: 5px 0 0; color: var(--secondary); font-size: 14px; }
+.shared-question input:not([type="file"]), .shared-question textarea {
+  display: block;
+  width: 50%;
+  min-height: 36px;
+  margin-top: 22px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 6px 0;
+  color: inherit;
+  background: transparent;
+  transition: border-color .15s, box-shadow .15s;
+}
+.shared-question textarea { width: 100%; field-sizing: content; resize: vertical; }
+.shared-question input::placeholder, .shared-question textarea::placeholder { color: #70757a; opacity: 1; }
+.shared-question input:not([type="file"]):focus, .shared-question textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 1px var(--accent);
+}
+.shared-question.has-error { border-color: var(--danger); }
+.shared-page .error-message { margin: 12px 0 0; color: var(--danger); font-size: 14px; }
+
+.shared-file { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
+.shared-file .upload-control {
+  min-width: 0;
+  min-height: 38px;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 7px 16px;
+  background: white;
+  color: #1967d2;
+  font-weight: 500;
+}
+.shared-file .upload-control:hover { background: #f5f9ff; }
+.shared-file .upload-icon { width: 18px; height: 18px; color: inherit; background: none; }
+.shared-file .upload-control:focus-within { outline: 2px solid #1967d2; outline-offset: 2px; }
+.shared-file .upload-control input:focus-visible + .upload-icon { outline: none; }
+.shared-file button {
+  flex: 0 0 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 24px;
+}
+.shared-file button:hover { background: #f1f3f4; }
+
+.shared-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.shared-actions button, .shared-restart {
+  min-height: 40px;
+  border: 0;
+  border-radius: 4px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 500;
+}
+.shared-actions button:hover, .shared-restart:hover { background: #e6e3fb; }
+.shared-actions button[type="submit"] { padding: 0 24px; color: white; background: var(--accent); }
+.shared-actions button[type="submit"]:hover { background: #4935c4; }
+.shared-restart { margin: 12px 0 0 -10px; text-decoration: underline; }
+.shared-progress { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
+.shared-progress span { width: 184px; height: 10px; border-radius: 8px; background: #0e9e57; }
+.shared-footer { margin-top: 18px; color: var(--secondary); font-size: 12px; }
+.shared-footer strong { display: block; margin-top: 26px; text-align: center; font-size: 21px; letter-spacing: -.5px; }
+
+@media (max-width: 560px) {
+  .shared-page { --inset: 18px; padding-inline: 12px; }
+  .shared-intro h1 { font-size: 26px; }
+  .shared-question input:not([type="file"]), .shared-question textarea { width: 100%; font-size: 16px; }
+  .shared-file .upload-control, .shared-actions button { min-height: 44px; }
+  .shared-actions { gap: 6px; }
+  .shared-actions button[type="submit"] { padding: 0 16px; }
+  .shared-progress { flex-direction: column-reverse; gap: 4px; font-size: 12px; }
+  .shared-progress span { width: min(24vw, 110px); height: 6px; }
+}
