@@ -47,9 +47,6 @@ export default function SharedForm({ form, children, submitted, onSubmit, onClea
       <header className="shared-intro">
         <h1>{formTitle(form)}</h1>
         {form.description && <p>{form.description}</p>}
-        <div className="shared-storage">
-          This demo saves answers only in your browser. The form owner won’t receive them.
-        </div>
         {form.fields.some((field) => field.required) && (
           <div className="shared-required">* Indicates required question</div>
         )}

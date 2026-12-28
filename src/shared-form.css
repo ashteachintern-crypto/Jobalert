@@ -24,13 +24,12 @@
 .shared-intro { border-top: 10px solid var(--accent); padding-top: 16px; }
 .shared-intro h1 { margin: 0; font-size: 32px; line-height: 1.25; font-weight: 400; }
 .shared-intro p { margin: 12px 0 0; white-space: pre-wrap; }
-.shared-storage, .shared-required {
+.shared-required {
   margin-inline: calc(-1 * var(--inset));
   padding: 12px var(--inset);
   border-top: 1px solid var(--border);
 }
-.shared-storage { margin-top: 18px; color: var(--secondary); font-size: 13px; }
-.shared-storage:last-child, .shared-required { margin-bottom: -24px; }
+.shared-required { margin-bottom: -24px; }
 .shared-required, .shared-page .required-mark { color: var(--danger); }
 
 .shared-question > label { display: block; font-size: 16px; }
