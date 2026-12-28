@@ -5,6 +5,8 @@ function formTitle(form) {
   return form.title.trim() || "Application form";
 }
 
+const recruiterNote = "Recruiters & Companies: For job promotions and vacancy postings, feel free to contact us directly via DM.";
+
 export function SharedFormPage({ form, error, children }) {
   useEffect(() => {
     const previousTitle = document.title;
@@ -47,6 +49,7 @@ export default function SharedForm({ form, children, submitted, onSubmit, onClea
       <header className="shared-intro">
         <h1>{formTitle(form)}</h1>
         {form.description && <p>{form.description}</p>}
+        {!form.description?.includes(recruiterNote) && <p>{recruiterNote}</p>}
         {form.fields.some((field) => field.required) && (
           <div className="shared-required">* Indicates required question</div>
         )}
