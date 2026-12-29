@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import SharedForm, { SharedFormPage } from "./SharedForm.jsx";
 
 const STORAGE_KEYS = {
@@ -77,33 +77,51 @@ function readStorage(key, fallback) {
   }
 }
 
-function encodeShareForm(form) {
-  const bytes = new TextEncoder().encode(JSON.stringify(form));
+const DEFAULT_FILE_ACCEPT = ".pdf,.doc,.docx";
+const MAX_SHARE_RAW_BYTES = 32768;
+
+function toBase64Url(bytes) {
   let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function readSharedForm() {
-  const match = window.location.hash.match(/^#form=([A-Za-z0-9_-]+)$/);
-  if (!match) {
-    return {
-      isShared: window.location.hash.startsWith("#form="),
-      form: null,
-      error: window.location.hash.startsWith("#form=") ? "This form link is invalid or incomplete." : "",
-    };
-  }
+function fromBase64Url(value) {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+}
 
-  try {
-    if (match[1].length > 12000) throw new Error("Form link is too large");
-    const base64 = match[1].replace(/-/g, "+").replace(/_/g, "/");
-    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
-    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-    const form = JSON.parse(new TextDecoder().decode(bytes));
-    const validTypes = new Set(fieldTypes.map(([type]) => type));
-    const fieldIds = new Set();
-    const valid =
-      form &&
+function sameText(a, b) {
+  return (a || "") === (b || "");
+}
+
+function isSameField(a, b) {
+  return (
+    a.id === b.id &&
+    a.label === b.label &&
+    a.type === b.type &&
+    a.required === b.required &&
+    sameText(a.placeholder, b.placeholder) &&
+    sameText(a.helpText, b.helpText) &&
+    sameText(a.accept, b.accept)
+  );
+}
+
+function isDefaultFields(fields) {
+  return (
+    fields.length === defaultFields.length &&
+    fields.every((field, index) => isSameField(field, defaultFields[index]))
+  );
+}
+
+function isValidSharedForm(form) {
+  const validTypes = new Set(fieldTypes.map(([type]) => type));
+  const fieldIds = new Set();
+  return Boolean(
+    form &&
       typeof form.title === "string" &&
       form.title.length <= 120 &&
       typeof form.description === "string" &&
@@ -132,17 +150,309 @@ function readSharedForm() {
         }
         fieldIds.add(field.id);
         return true;
-      });
-
-    if (!valid) throw new Error("Invalid form data");
-    return { isShared: true, form, error: "" };
-  } catch {
-    return { isShared: true, form: null, error: "This form link is invalid or incomplete." };
-  }
+      }),
+  );
 }
 
-function makeId() {
-  return globalThis.crypto?.randomUUID?.() ?? `field-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+function packShareForm(form) {
+  const encoder = new TextEncoder();
+  const out = [];
+  const pushVar = (value) => {
+    let n = value;
+    while (n >= 128) {
+      out.push((n & 0x7f) | 0x80);
+      n >>>= 7;
+    }
+    out.push(n);
+  };
+  const pushStr = (value) => {
+    const bytes = encoder.encode(value || "");
+    pushVar(bytes.length);
+    for (const byte of bytes) out.push(byte);
+  };
+
+  const title = typeof form.title === "string" ? form.title : "";
+  const description = typeof form.description === "string" ? form.description : "";
+  const customTitle = title !== defaultForm.title;
+  const customDesc = description !== defaultForm.description;
+  const customFields = !isDefaultFields(form.fields);
+  out.push((customTitle ? 1 : 0) | (customDesc ? 2 : 0) | (customFields ? 4 : 0));
+
+  if (customTitle) pushStr(title);
+  if (customDesc) pushStr(description);
+  if (customFields) {
+    pushVar(form.fields.length);
+    for (const field of form.fields) {
+      const baseIndex = defaultFields.findIndex((item) => item.id === field.id);
+      if (baseIndex !== -1) {
+        const base = defaultFields[baseIndex];
+        const reqDiff = field.required !== base.required;
+        const typeDiff = field.type !== base.type;
+        const labelDiff = field.label !== base.label;
+        const placeholderDiff = !sameText(field.placeholder, base.placeholder);
+        const helpTextDiff = !sameText(field.helpText, base.helpText);
+        const acceptDiff = !sameText(field.accept, base.accept);
+        const mask =
+          (reqDiff ? 1 : 0) |
+          (typeDiff ? 2 : 0) |
+          (labelDiff ? 4 : 0) |
+          (placeholderDiff ? 8 : 0) |
+          (helpTextDiff ? 16 : 0) |
+          (acceptDiff ? 32 : 0);
+        if (mask === 0) {
+          out.push(0x80 | baseIndex);
+        } else {
+          out.push(0xc0 | baseIndex, mask);
+          if (typeDiff) {
+            const typeIndex = fieldTypes.findIndex(([type]) => type === field.type);
+            if (typeIndex < 0) throw new Error("Invalid field type");
+            out.push(typeIndex);
+          }
+          if (labelDiff) pushStr(field.label);
+          if (placeholderDiff) pushStr(field.placeholder);
+          if (helpTextDiff) pushStr(field.helpText);
+          if (acceptDiff) pushStr(field.accept);
+        }
+        continue;
+      }
+
+      const typeIndex = fieldTypes.findIndex(([type]) => type === field.type);
+      if (typeIndex < 0) throw new Error("Invalid field type");
+      const hasPlaceholder = Boolean(field.placeholder);
+      const hasHelpText = Boolean(field.helpText);
+      const hasCustomAccept =
+        field.type === "file"
+          ? Boolean(field.accept && field.accept !== DEFAULT_FILE_ACCEPT)
+          : Boolean(field.accept);
+      out.push(
+        (field.required ? 1 : 0) |
+          (typeIndex << 1) |
+          (hasPlaceholder ? 16 : 0) |
+          (hasHelpText ? 32 : 0) |
+          (hasCustomAccept ? 64 : 0),
+      );
+      pushStr(field.id);
+      pushStr(field.label);
+      if (hasPlaceholder) pushStr(field.placeholder);
+      if (hasHelpText) pushStr(field.helpText);
+      if (hasCustomAccept) pushStr(field.accept);
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function unpackShareForm(bytes) {
+  if (!bytes.length || bytes.length > MAX_SHARE_RAW_BYTES) {
+    throw new Error("Invalid form payload");
+  }
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let offset = 0;
+
+  const readByte = () => {
+    if (offset >= bytes.length) throw new Error("Unexpected end of form data");
+    return bytes[offset++];
+  };
+  const readVar = () => {
+    let value = 0;
+    let shift = 0;
+    while (true) {
+      const byte = readByte();
+      value |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) return value;
+      shift += 7;
+      if (shift > 21) throw new Error("Invalid length");
+    }
+  };
+  const readStr = () => {
+    const length = readVar();
+    if (length > MAX_SHARE_RAW_BYTES || offset + length > bytes.length) {
+      throw new Error("Invalid string length");
+    }
+    const text = decoder.decode(bytes.subarray(offset, offset + length));
+    offset += length;
+    return text;
+  };
+
+  const flags = readByte();
+  if (flags & ~0x07) throw new Error("Unsupported form flags");
+
+  const title = flags & 1 ? readStr() : defaultForm.title;
+  const description = flags & 2 ? readStr() : defaultForm.description;
+  let fields;
+  if (flags & 4) {
+    const count = readVar();
+    if (count < 1 || count > 30) throw new Error("Invalid field count");
+    fields = [];
+    for (let i = 0; i < count; i++) {
+      const tag = readByte();
+      if (tag & 0x80) {
+        const baseIndex = tag & 0x3f;
+        const base = defaultFields[baseIndex];
+        if (!base) throw new Error("Unknown default field");
+        const next = { ...base };
+        if (tag & 0x40) {
+          const mask = readByte();
+          if (mask & ~0x3f) throw new Error("Unsupported field diff");
+          if (mask & 1) next.required = !base.required;
+          if (mask & 2) {
+            const typeEntry = fieldTypes[readByte()];
+            if (!typeEntry) throw new Error("Invalid field type");
+            next.type = typeEntry[0];
+          }
+          if (mask & 4) next.label = readStr();
+          if (mask & 8) {
+            const placeholder = readStr();
+            if (placeholder) next.placeholder = placeholder;
+            else delete next.placeholder;
+          }
+          if (mask & 16) {
+            const helpText = readStr();
+            if (helpText) next.helpText = helpText;
+            else delete next.helpText;
+          }
+          if (mask & 32) {
+            const accept = readStr();
+            if (accept) next.accept = accept;
+            else delete next.accept;
+          }
+        }
+        fields.push(next);
+        continue;
+      }
+
+      const required = Boolean(tag & 1);
+      const typeEntry = fieldTypes[(tag >> 1) & 7];
+      if (!typeEntry) throw new Error("Invalid field type");
+      const type = typeEntry[0];
+      const id = readStr();
+      const label = readStr();
+      const field = { id, label, type, required };
+      if (tag & 16) field.placeholder = readStr();
+      if (tag & 32) field.helpText = readStr();
+      if (tag & 64) field.accept = readStr();
+      else if (type === "file") field.accept = DEFAULT_FILE_ACCEPT;
+      fields.push(field);
+    }
+  } else {
+    fields = defaultFields.map((field) => ({ ...field }));
+  }
+
+  if (offset !== bytes.length) throw new Error("Trailing form data");
+  const form = { title, description, fields };
+  if (!isValidSharedForm(form)) throw new Error("Invalid form data");
+  return form;
+}
+
+async function deflateRaw(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function inflateRaw(bytes, maxBytes = MAX_SHARE_RAW_BYTES) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error("Form link is too large");
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function encodeShareForm(form) {
+  if (
+    form.title === defaultForm.title &&
+    form.description === defaultForm.description &&
+    isDefaultFields(form.fields)
+  ) {
+    return "f";
+  }
+
+  const rawBytes = packShareForm(form);
+  const raw = `r${toBase64Url(rawBytes)}`;
+  if (typeof CompressionStream === "function") {
+    try {
+      const compressed = `z${toBase64Url(await deflateRaw(rawBytes))}`;
+      if (compressed.length < raw.length) return `f=${compressed}`;
+    } catch {
+      // Fall back to uncompressed compact binary when deflate-raw isn't usable.
+    }
+  }
+  return `f=${raw}`;
+}
+
+function readSharedFormSync() {
+  const hash = window.location.hash;
+  if (hash === "#f") {
+    return { isShared: true, loading: false, compressed: "", form: defaultForm, error: "" };
+  }
+
+  const compactMatch = hash.match(/^#f=([rz])([A-Za-z0-9_-]+)$/);
+  if (compactMatch) {
+    const [, mode, payload] = compactMatch;
+    if (payload.length > 12000) {
+      return { isShared: true, loading: false, compressed: "", form: null, error: "This form link is invalid or incomplete." };
+    }
+    if (mode === "z") {
+      return { isShared: true, loading: true, compressed: payload, form: null, error: "" };
+    }
+    try {
+      return {
+        isShared: true,
+        loading: false,
+        compressed: "",
+        form: unpackShareForm(fromBase64Url(payload)),
+        error: "",
+      };
+    } catch {
+      return { isShared: true, loading: false, compressed: "", form: null, error: "This form link is invalid or incomplete." };
+    }
+  }
+
+  const legacyMatch = hash.match(/^#form=([A-Za-z0-9_-]+)$/);
+  if (legacyMatch) {
+    try {
+      if (legacyMatch[1].length > 12000) throw new Error("Form link is too large");
+      const form = JSON.parse(new TextDecoder().decode(fromBase64Url(legacyMatch[1])));
+      if (!isValidSharedForm(form)) throw new Error("Invalid form data");
+      return { isShared: true, loading: false, compressed: "", form, error: "" };
+    } catch {
+      return { isShared: true, loading: false, compressed: "", form: null, error: "This form link is invalid or incomplete." };
+    }
+  }
+
+  if (hash.startsWith("#f=") || hash.startsWith("#form=")) {
+    return { isShared: true, loading: false, compressed: "", form: null, error: "This form link is invalid or incomplete." };
+  }
+
+  return { isShared: false, loading: false, compressed: "", form: null, error: "" };
+}
+
+function makeId(existingIds = new Set()) {
+  const chars = "0123456789abcdefghijklmnopqrstuvwxyz";
+  for (;;) {
+    let id = "q";
+    if (globalThis.crypto?.getRandomValues) {
+      const bytes = crypto.getRandomValues(new Uint8Array(4));
+      for (const byte of bytes) id += chars[byte % chars.length];
+    } else {
+      id += Math.random().toString(36).slice(2, 6).padEnd(4, "0");
+    }
+    if (!existingIds.has(id)) return id;
+  }
 }
 
 function Icon({ name, size = 18 }) {
@@ -469,29 +779,41 @@ function AdminPage({ form, setForm, applications, onApplicant }) {
   const [saved, setSaved] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
   const [shareMessage, setShareMessage] = useState("");
+  const shareRequestRef = useRef(0);
 
   useEffect(() => {
+    shareRequestRef.current += 1;
     setShareUrl("");
     setShareMessage("");
   }, [form]);
 
-  function generateShareLink() {
+  async function generateShareLink() {
     if (form.fields.length > 30) {
       setShareUrl("");
       setShareMessage("A form can have up to 30 questions to fit safely in a share link.");
       return;
     }
 
-    const url = new URL(window.location.href);
-    url.search = "";
-    url.hash = `form=${encodeShareForm(form)}`;
-    if (url.href.length > 8000) {
+    const requestId = ++shareRequestRef.current;
+    try {
+      const hash = await encodeShareForm(form);
+      if (requestId !== shareRequestRef.current) return;
+
+      const url = new URL(window.location.href);
+      url.search = "";
+      url.hash = hash;
+      if (url.href.length > 8000) {
+        setShareUrl("");
+        setShareMessage("This form makes a very long link. Reduce the number of fields or shorten their text.");
+        return;
+      }
+      setShareUrl(url.href);
+      setShareMessage("Link ready. Open the form to check it before sharing.");
+    } catch {
+      if (requestId !== shareRequestRef.current) return;
       setShareUrl("");
-      setShareMessage("This form makes a very long link. Reduce the number of fields or shorten their text.");
-      return;
+      setShareMessage("Couldn’t create a link for this form.");
     }
-    setShareUrl(url.href);
-    setShareMessage("Link ready. Open the form to check it before sharing.");
   }
 
   async function copyShareLink() {
@@ -545,7 +867,7 @@ function AdminPage({ form, setForm, applications, onApplicant }) {
     setForm((current) => ({
       ...current,
       fields: [...current.fields, {
-        id: makeId(),
+        id: makeId(new Set(current.fields.map((field) => field.id))),
         label: "New question",
         type: "text",
         required: false,
@@ -680,17 +1002,47 @@ function Workspace({ applications, onSubmit }) {
 }
 
 export default function App() {
-  const [sharedLink, setSharedLink] = useState(readSharedForm);
+  const [sharedLink, setSharedLink] = useState(readSharedFormSync);
   const [applications, setApplications] = useState(() => {
     const stored = readStorage(STORAGE_KEYS.applications, []);
     return Array.isArray(stored) ? stored : [];
   });
 
   useEffect(() => {
-    const onHashChange = () => setSharedLink(readSharedForm());
+    const onHashChange = () => setSharedLink(readSharedFormSync());
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  useEffect(() => {
+    if (!sharedLink.compressed) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        if (typeof DecompressionStream !== "function") {
+          throw new Error("Compressed form links require DecompressionStream");
+        }
+        const bytes = await inflateRaw(fromBase64Url(sharedLink.compressed));
+        const form = unpackShareForm(bytes);
+        if (!cancelled) {
+          setSharedLink({ isShared: true, loading: false, compressed: "", form, error: "" });
+        }
+      } catch {
+        if (!cancelled) {
+          setSharedLink({
+            isShared: true,
+            loading: false,
+            compressed: "",
+            form: null,
+            error: "This form link is invalid or incomplete.",
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sharedLink.compressed]);
 
   function saveApplication(values) {
     const current = readStorage(STORAGE_KEYS.applications, applications);
@@ -705,6 +1057,9 @@ export default function App() {
   }
 
   if (sharedLink.isShared) {
+    if (sharedLink.loading) {
+      return <main className="shared-page" aria-busy="true"><div className="shared-sheet" /></main>;
+    }
     return (
       <SharedFormPage key={window.location.hash} form={sharedLink.form} error={sharedLink.error}>
         {sharedLink.form && <ApplicationForm form={sharedLink.form} onSubmit={saveApplication} shared />}
