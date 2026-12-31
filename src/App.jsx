@@ -372,12 +372,16 @@ async function inflateRaw(bytes, maxBytes = MAX_SHARE_RAW_BYTES) {
   return out;
 }
 
-async function encodeShareForm(form) {
-  if (
+function isDefaultForm(form) {
+  return (
     form.title === defaultForm.title &&
     form.description === defaultForm.description &&
     isDefaultFields(form.fields)
-  ) {
+  );
+}
+
+async function encodeShareForm(form) {
+  if (isDefaultForm(form)) {
     return "f";
   }
 
@@ -395,30 +399,51 @@ async function encodeShareForm(form) {
 }
 
 function readSharedFormSync() {
-  const hash = window.location.hash;
+  const { pathname, hash } = window.location;
+  const invalid = {
+    isShared: true,
+    loading: false,
+    remoteId: "",
+    compressed: "",
+    form: null,
+    error: "This form link is invalid or incomplete.",
+  };
+
+  if (pathname === "/f" || pathname === "/f/") {
+    return { isShared: true, loading: false, remoteId: "", compressed: "", form: defaultForm, error: "" };
+  }
+
+  const pathMatch = pathname.match(/^\/f\/([0-9A-Za-z]{4,16})\/?$/);
+  if (pathMatch) {
+    return { isShared: true, loading: true, remoteId: pathMatch[1], compressed: "", form: null, error: "" };
+  }
+
+  if (pathname.startsWith("/f/")) {
+    return invalid;
+  }
+
   if (hash === "#f") {
-    return { isShared: true, loading: false, compressed: "", form: defaultForm, error: "" };
+    return { isShared: true, loading: false, remoteId: "", compressed: "", form: defaultForm, error: "" };
   }
 
   const compactMatch = hash.match(/^#f=([rz])([A-Za-z0-9_-]+)$/);
   if (compactMatch) {
     const [, mode, payload] = compactMatch;
-    if (payload.length > 12000) {
-      return { isShared: true, loading: false, compressed: "", form: null, error: "This form link is invalid or incomplete." };
-    }
+    if (payload.length > 12000) return invalid;
     if (mode === "z") {
-      return { isShared: true, loading: true, compressed: payload, form: null, error: "" };
+      return { isShared: true, loading: true, remoteId: "", compressed: payload, form: null, error: "" };
     }
     try {
       return {
         isShared: true,
         loading: false,
+        remoteId: "",
         compressed: "",
         form: unpackShareForm(fromBase64Url(payload)),
         error: "",
       };
     } catch {
-      return { isShared: true, loading: false, compressed: "", form: null, error: "This form link is invalid or incomplete." };
+      return invalid;
     }
   }
 
@@ -428,17 +453,17 @@ function readSharedFormSync() {
       if (legacyMatch[1].length > 12000) throw new Error("Form link is too large");
       const form = JSON.parse(new TextDecoder().decode(fromBase64Url(legacyMatch[1])));
       if (!isValidSharedForm(form)) throw new Error("Invalid form data");
-      return { isShared: true, loading: false, compressed: "", form, error: "" };
+      return { isShared: true, loading: false, remoteId: "", compressed: "", form, error: "" };
     } catch {
-      return { isShared: true, loading: false, compressed: "", form: null, error: "This form link is invalid or incomplete." };
+      return invalid;
     }
   }
 
   if (hash.startsWith("#f=") || hash.startsWith("#form=")) {
-    return { isShared: true, loading: false, compressed: "", form: null, error: "This form link is invalid or incomplete." };
+    return invalid;
   }
 
-  return { isShared: false, loading: false, compressed: "", form: null, error: "" };
+  return { isShared: false, loading: false, remoteId: "", compressed: "", form: null, error: "" };
 }
 
 function makeId(existingIds = new Set()) {
@@ -777,12 +802,14 @@ function AdminPage({ form, setForm, applications, onApplicant }) {
   const isLocal = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].includes(window.location.hostname);
   const [tab, setTab] = useState("builder");
   const [saved, setSaved] = useState(false);
+  const [creatingShare, setCreatingShare] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
   const [shareMessage, setShareMessage] = useState("");
   const shareRequestRef = useRef(0);
 
   useEffect(() => {
     shareRequestRef.current += 1;
+    setCreatingShare(false);
     setShareUrl("");
     setShareMessage("");
   }, [form]);
@@ -795,12 +822,43 @@ function AdminPage({ form, setForm, applications, onApplicant }) {
     }
 
     const requestId = ++shareRequestRef.current;
+    if (isDefaultForm(form)) {
+      setCreatingShare(false);
+      setShareUrl(`${window.location.origin}/f`);
+      setShareMessage("Link ready. Open the form to check it before sharing.");
+      return;
+    }
+
+    setCreatingShare(true);
+    setShareMessage("");
+    try {
+      const response = await fetch("/api/forms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (requestId !== shareRequestRef.current) return;
+        if (typeof data?.id === "string" && /^[0-9A-Za-z]{4,16}$/.test(data.id)) {
+          setShareUrl(`${window.location.origin}/f/${data.id}`);
+          setShareMessage("Link ready. Open the form to check it before sharing.");
+          return;
+        }
+      }
+    } catch {
+      // Fall back to compact client-only share link if API is unavailable.
+    } finally {
+      if (requestId === shareRequestRef.current) {
+        setCreatingShare(false);
+      }
+    }
+
     try {
       const hash = await encodeShareForm(form);
       if (requestId !== shareRequestRef.current) return;
 
-      const url = new URL(window.location.href);
-      url.search = "";
+      const url = new URL("/", window.location.origin);
       url.hash = hash;
       if (url.href.length > 8000) {
         setShareUrl("");
@@ -924,7 +982,9 @@ function AdminPage({ form, setForm, applications, onApplicant }) {
               <section className="share-panel" aria-label="Share your form">
                 <div className="share-panel-heading">
                   <div><span className="section-kicker">READY TO SHARE?</span><h3>Direct form link</h3></div>
-                  <button className="button button-dark" type="button" onClick={generateShareLink}>Generate link <Icon name="arrow" size={15} /></button>
+                  <button className="button button-dark" type="button" disabled={creatingShare} onClick={generateShareLink}>
+                    {creatingShare ? "Creating link..." : <>Generate link <Icon name="arrow" size={15} /></>}
+                  </button>
                 </div>
                 <p className="share-description">
                   {isLocal
@@ -1009,10 +1069,48 @@ export default function App() {
   });
 
   useEffect(() => {
-    const onHashChange = () => setSharedLink(readSharedFormSync());
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    const onLocationChange = () => setSharedLink(readSharedFormSync());
+    window.addEventListener("hashchange", onLocationChange);
+    window.addEventListener("popstate", onLocationChange);
+    return () => {
+      window.removeEventListener("hashchange", onLocationChange);
+      window.removeEventListener("popstate", onLocationChange);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!sharedLink.remoteId) return undefined;
+    const controller = new AbortController();
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch(`/api/forms?id=${encodeURIComponent(sharedLink.remoteId)}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Form not found");
+        const form = await response.json();
+        if (!isValidSharedForm(form)) throw new Error("Invalid form data");
+        if (!cancelled) {
+          setSharedLink({ isShared: true, loading: false, remoteId: "", compressed: "", form, error: "" });
+        }
+      } catch (error) {
+        if (!cancelled && error?.name !== "AbortError") {
+          setSharedLink({
+            isShared: true,
+            loading: false,
+            remoteId: "",
+            compressed: "",
+            form: null,
+            error: "This form link is invalid or incomplete.",
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [sharedLink.remoteId]);
 
   useEffect(() => {
     if (!sharedLink.compressed) return undefined;
@@ -1025,13 +1123,14 @@ export default function App() {
         const bytes = await inflateRaw(fromBase64Url(sharedLink.compressed));
         const form = unpackShareForm(bytes);
         if (!cancelled) {
-          setSharedLink({ isShared: true, loading: false, compressed: "", form, error: "" });
+          setSharedLink({ isShared: true, loading: false, remoteId: "", compressed: "", form, error: "" });
         }
       } catch {
         if (!cancelled) {
           setSharedLink({
             isShared: true,
             loading: false,
+            remoteId: "",
             compressed: "",
             form: null,
             error: "This form link is invalid or incomplete.",
@@ -1060,8 +1159,9 @@ export default function App() {
     if (sharedLink.loading) {
       return <main className="shared-page" aria-busy="true"><div className="shared-sheet" /></main>;
     }
+    const routeKey = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     return (
-      <SharedFormPage key={window.location.hash} form={sharedLink.form} error={sharedLink.error}>
+      <SharedFormPage key={routeKey} form={sharedLink.form} error={sharedLink.error}>
         {sharedLink.form && <ApplicationForm form={sharedLink.form} onSubmit={saveApplication} shared />}
       </SharedFormPage>
     );
