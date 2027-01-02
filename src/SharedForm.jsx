@@ -33,12 +33,12 @@ export function SharedFormPage({ form, error, children }) {
   );
 }
 
-export default function SharedForm({ form, children, submitted, onSubmit, onClear, onRestart, saveError }) {
+export default function SharedForm({ form, children, submitted, submitting = false, onSubmit, onClear, onRestart, saveError }) {
   if (submitted) {
     return (
       <section className="shared-intro" role="status">
         <h1>{formTitle(form)}</h1>
-        <p>Your response was saved in this browser. The form owner won’t receive it in this demo.</p>
+        <p>Thanks for applying! Your application and resume have been submitted.</p>
         <button type="button" className="shared-restart" onClick={onRestart}>Submit another response</button>
       </section>
     );
@@ -57,9 +57,9 @@ export default function SharedForm({ form, children, submitted, onSubmit, onClea
       {children}
       {saveError && <p className="error-message" role="alert">{saveError}</p>}
       <div className="shared-actions">
-        <button type="submit">Submit</button>
+        <button type="submit" disabled={submitting}>{submitting ? "Submitting..." : "Submit"}</button>
         <div className="shared-progress"><span />Page 1 of 1</div>
-        <button type="button" onClick={onClear}>Clear form</button>
+        <button type="button" disabled={submitting} onClick={onClear}>Clear form</button>
       </div>
     </form>
   );

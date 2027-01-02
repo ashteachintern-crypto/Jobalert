@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { upload } from "@vercel/blob/client";
 import SharedForm, { SharedFormPage } from "./SharedForm.jsx";
 
 const STORAGE_KEYS = {
@@ -529,12 +530,22 @@ function Header({ admin, onToggle, onHome }) {
   );
 }
 
+function sanitizeResumeFilename(name) {
+  const cleaned = (name || "resume")
+    .replace(/[^A-Za-z0-9._-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(-120);
+  return cleaned || "resume";
+}
+
+function isLocalhost() {
+  return ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].includes(window.location.hostname);
+}
+
 function ApplicationField({ field, value, onChange, error, shared }) {
   const isFile = field.type === "file";
   const isLong = field.type === "textarea";
-  const hint = isFile
-    ? `PDF or Word document, up to 10 MB.${shared ? " Only the file name is saved." : ""}`
-    : field.helpText;
+  const hint = isFile ? "PDF or Word document, up to 10 MB." : field.helpText;
   const controlProps = {
     id: field.id,
     name: field.id,
@@ -599,10 +610,11 @@ function ApplicationForm({ form, onSubmit, shared = false }) {
   const [values, setValues] = useState({});
   const [errors, setErrors] = useState({});
   const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [saveError, setSaveError] = useState("");
 
   function resetAnswers(element) {
-    element.reset();
+    element?.reset();
     setValues({});
     setErrors({});
     setSubmitted(false);
@@ -610,13 +622,15 @@ function ApplicationForm({ form, onSubmit, shared = false }) {
   }
 
   function clearAnswers(event) {
+    if (submitting) return;
     if (Object.values(values).some(Boolean) && !window.confirm("Clear all answers and selected files?")) return;
     resetAnswers(event.currentTarget.form);
     window.scrollTo(0, 0);
   }
 
-  function submitApplication(event) {
+  async function submitApplication(event) {
     event.preventDefault();
+    if (submitting) return;
     setSubmitted(false);
     setSaveError("");
     const nextErrors = {};
@@ -643,18 +657,20 @@ function ApplicationForm({ form, onSubmit, shared = false }) {
       return;
     }
 
-    const saved = onSubmit(
-      Object.fromEntries(
-        Object.entries(values).map(([key, value]) => [key, value instanceof File ? value.name : value]),
-      ),
-    );
-    if (!saved) {
-      setSaveError("Couldn’t save this response. Check your browser’s storage settings and try again.");
-      return;
+    const formElement = event.currentTarget;
+    setSubmitting(true);
+    try {
+      await onSubmit(form, values);
+      resetAnswers(formElement);
+      setSubmitted(true);
+      if (shared) window.scrollTo(0, 0);
+    } catch (error) {
+      setSaveError(
+        error?.message || "Couldn’t submit this response right now. Please try again.",
+      );
+    } finally {
+      setSubmitting(false);
     }
-    resetAnswers(event.currentTarget);
-    setSubmitted(true);
-    if (shared) window.scrollTo(0, 0);
   }
 
   const questions = form.fields.map((field) => (
@@ -678,6 +694,7 @@ function ApplicationForm({ form, onSubmit, shared = false }) {
         onSubmit={submitApplication}
         onClear={clearAnswers}
         submitted={submitted}
+        submitting={submitting}
         onRestart={() => setSubmitted(false)}
         saveError={saveError}
       >
@@ -694,10 +711,10 @@ function ApplicationForm({ form, onSubmit, shared = false }) {
         <p>Fields marked <span className="required-mark">*</span> are required.</p>
       </div>
       <div className="form-fields">{questions}</div>
-      {submitted && <p className="success-message" role="status">Thanks for applying! Your details have been saved on this device.</p>}
+      {submitted && <p className="success-message" role="status">Thanks for applying! Your application has been submitted.</p>}
       {saveError && <p className="error-message" role="alert">{saveError}</p>}
-      <button className="button button-primary submit-button" type="submit">
-        Submit your details <Icon name="arrow" size={17} />
+      <button className="button button-primary submit-button" type="submit" disabled={submitting}>
+        {submitting ? "Submitting..." : <>Submit your details <Icon name="arrow" size={17} /></>}
       </button>
       <p className="form-footnote">By submitting, you agree to be contacted about relevant career opportunities.</p>
     </form>
@@ -741,7 +758,7 @@ function ApplicantPage({ form, onAdmin, onSubmit }) {
               <span className="aside-note-icon"><Icon name="briefcase" size={19} /></span>
               <div><strong>Recruiters &amp; Companies</strong><span>For job promotions and vacancy postings, feel free to contact us directly via DM.</span></div>
             </div>
-            <div className="privacy-note"><Icon name="info" size={16} /> Your application stays on this device in this demo.</div>
+            <div className="privacy-note"><Icon name="info" size={16} /> Your application and resume are saved securely for the JobAlert team.</div>
           </aside>
           <ApplicationForm form={form} onSubmit={onSubmit} />
         </section>
@@ -798,14 +815,26 @@ function FieldEditor({ field, index, total, onChange, onDelete, onMove }) {
   );
 }
 
-function AdminPage({ form, setForm, applications, onApplicant }) {
-  const isLocal = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].includes(window.location.hostname);
+function AdminPage({
+  form,
+  setForm,
+  applications,
+  applicationsLoading,
+  applicationsError,
+  onRefreshApplications,
+  onApplicant,
+}) {
+  const isLocal = isLocalhost();
   const [tab, setTab] = useState("builder");
   const [saved, setSaved] = useState(false);
   const [creatingShare, setCreatingShare] = useState(false);
   const [shareUrl, setShareUrl] = useState("");
   const [shareMessage, setShareMessage] = useState("");
   const shareRequestRef = useRef(0);
+
+  useEffect(() => {
+    onRefreshApplications();
+  }, [onRefreshApplications]);
 
   useEffect(() => {
     shareRequestRef.current += 1;
@@ -941,12 +970,12 @@ function AdminPage({ form, setForm, applications, onApplicant }) {
       <main className="admin-main">
         <section className="admin-welcome">
           <div><span className="section-kicker">WORKSPACE / ADMIN</span><h1>Make it your form.</h1><p>Shape the application around the opportunities you want to share.</p></div>
-          <div className="admin-badge"><span className="admin-badge-dot" /> LOCAL DEMO</div>
+          <div className="admin-badge"><span className="admin-badge-dot" /> VERCEL STORAGE</div>
         </section>
-        <div className="admin-notice"><Icon name="info" size={17} /><span>This admin panel is for setting up the demo form. Changes and applications are saved in this browser only; this is not a secure, multi-user admin system.</span></div>
+        <div className="admin-notice"><Icon name="info" size={17} /><span>Short links, submitted applications, and resumes are stored in Vercel Blob. Anyone who opens Admin panel can view incoming applications.</span></div>
         <div className="admin-tabs" role="tablist" aria-label="Admin sections">
           <button type="button" role="tab" aria-selected={tab === "builder"} className={tab === "builder" ? "active" : ""} onClick={() => setTab("builder")}>Form builder</button>
-          <button type="button" role="tab" aria-selected={tab === "applications"} className={tab === "applications" ? "active" : ""} onClick={() => setTab("applications")}>Applications <span className="tab-count">{applications.length}</span></button>
+          <button type="button" role="tab" aria-selected={tab === "applications"} className={tab === "applications" ? "active" : ""} onClick={() => { setTab("applications"); onRefreshApplications(); }}>Applications <span className="tab-count">{applications.length}</span></button>
         </div>
 
         {tab === "builder" ? (
@@ -1000,7 +1029,7 @@ function AdminPage({ form, setForm, applications, onApplicant }) {
                   </div>
                 )}
                 {shareMessage && <p className="share-status" role="status">{shareMessage}</p>}
-                <p className="share-warning">This demo saves responses in each applicant’s browser. You won’t receive answers or files here.</p>
+                <p className="share-warning">Applicants’ submitted answers and resumes will appear in the Applications tab.</p>
               </section>
             </section>
             <aside className="builder-side">
@@ -1019,31 +1048,88 @@ function AdminPage({ form, setForm, applications, onApplicant }) {
           </div>
         ) : (
           <section className="applications-panel">
-            <div className="admin-section-heading"><div><span className="section-kicker">INCOMING RESPONSES</span><h2>Applications</h2></div><span className="field-total">{applications.length} total</span></div>
-            {!applications.length ? (
-              <div className="empty-state"><span className="empty-icon"><Icon name="briefcase" size={25} /></span><h3>Your applications will show up here.</h3><p>Once someone submits your form on this device, you’ll find their details here.</p><button className="button button-dark" type="button" onClick={onApplicant}>View application form <Icon name="arrow" size={16} /></button></div>
+            <div className="admin-section-heading">
+              <div><span className="section-kicker">INCOMING RESPONSES</span><h2>Applications</h2></div>
+              <div className="applications-toolbar">
+                <span className="field-total">{applications.length} total</span>
+                <button className="button button-light" type="button" disabled={applicationsLoading} onClick={onRefreshApplications}>
+                  {applicationsLoading ? "Refreshing..." : "Refresh"}
+                </button>
+              </div>
+            </div>
+            {applicationsError && <p className="error-message" role="alert">{applicationsError}</p>}
+            {applicationsLoading && !applications.length ? (
+              <div className="empty-state"><h3>Loading applications...</h3><p>Fetching submitted responses from Vercel.</p></div>
+            ) : !applications.length ? (
+              <div className="empty-state"><span className="empty-icon"><Icon name="briefcase" size={25} /></span><h3>Your applications will show up here.</h3><p>Once someone submits your form or shared link, their details and resume will appear here.</p><button className="button button-dark" type="button" onClick={onApplicant}>View application form <Icon name="arrow" size={16} /></button></div>
             ) : (
               <div className="applications-list">
-                {[...applications].reverse().map((application, index) => (
-                  <article className="application-record" key={`${application.submittedAt}-${index}`}>
-                    <div className="record-heading"><div><span className="record-number">APPLICATION {String(applications.length - index).padStart(3, "0")}</span><h3>{application.values["full-name"] || Object.values(application.values).find((value) => typeof value === "string" && value.trim()) || "Applicant"}</h3></div><time>{new Date(application.submittedAt).toLocaleString()}</time></div>
-                    <dl>{form.fields.map((field) => {
-                      const value = application.values[field.id];
-                      return value ? <div key={field.id}><dt>{field.label}</dt><dd>{value}</dd></div> : null;
-                    })}</dl>
-                  </article>
-                ))}
+                {applications.map((application, index) => {
+                  const fieldsToShow = application.fields?.length ? application.fields : form.fields;
+                  const applicantName =
+                    application.values?.["full-name"] ||
+                    fieldsToShow
+                      .map((field) => application.values?.[field.id])
+                      .find((value) => typeof value === "string" && value.trim()) ||
+                    "Applicant";
+                  return (
+                    <article className="application-record" key={application.id || `${application.submittedAt}-${index}`}>
+                      <div className="record-heading">
+                        <div>
+                          <div className="record-meta">
+                            <span className="record-number">APPLICATION {String(applications.length - index).padStart(3, "0")}</span>
+                            {application.formTitle && <span className="record-form-tag">{application.formTitle}</span>}
+                          </div>
+                          <h3>{applicantName}</h3>
+                        </div>
+                        <time>{new Date(application.submittedAt).toLocaleString()}</time>
+                      </div>
+                      <dl>{fieldsToShow.map((field) => {
+                        const value = application.values?.[field.id];
+                        if (!value) return null;
+                        if (typeof value === "object" && value.pathname) {
+                          const baseHref = `/api/applications?resume=${encodeURIComponent(value.pathname)}&name=${encodeURIComponent(value.name || "resume")}`;
+                          return (
+                            <div key={field.id}>
+                              <dt>{field.label}</dt>
+                              <dd className="record-file">
+                                <span className="record-file-name">{value.name || "Uploaded file"}</span>
+                                <span className="record-file-actions">
+                                  <a className="record-file-action" href={baseHref} target="_blank" rel="noopener noreferrer">View</a>
+                                  <a className="record-file-action" href={`${baseHref}&download=1`}>Download</a>
+                                </span>
+                              </dd>
+                            </div>
+                          );
+                        }
+                        const isHttpUrl = field.type === "url" && typeof value === "string" && /^https?:\/\//i.test(value);
+                        return (
+                          <div key={field.id}>
+                            <dt>{field.label}</dt>
+                            <dd>{isHttpUrl ? <a className="record-link" href={value} target="_blank" rel="noopener noreferrer">{value}</a> : String(value)}</dd>
+                          </div>
+                        );
+                      })}</dl>
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>
         )}
       </main>
-      <footer className="site-footer"><span>JobAlert Admin <span className="footer-dot">·</span> Local demo</span><span>Settings stay on this device.</span></footer>
+      <footer className="site-footer"><span>JobAlert Admin <span className="footer-dot">·</span> Vercel storage</span><span>Form drafts stay in this browser; submissions save to Vercel.</span></footer>
     </>
   );
 }
 
-function Workspace({ applications, onSubmit }) {
+function Workspace({
+  applications,
+  applicationsLoading,
+  applicationsError,
+  onRefreshApplications,
+  onSubmit,
+}) {
   const [admin, setAdmin] = useState(false);
   const [form, setForm] = useState(() => {
     const stored = readStorage(STORAGE_KEYS.form, null);
@@ -1055,7 +1141,15 @@ function Workspace({ applications, onSubmit }) {
   }, [form]);
 
   return admin ? (
-    <AdminPage form={form} setForm={setForm} applications={applications} onApplicant={() => setAdmin(false)} />
+    <AdminPage
+      form={form}
+      setForm={setForm}
+      applications={applications}
+      applicationsLoading={applicationsLoading}
+      applicationsError={applicationsError}
+      onRefreshApplications={onRefreshApplications}
+      onApplicant={() => setAdmin(false)}
+    />
   ) : (
     <ApplicantPage form={form} onAdmin={() => setAdmin(true)} onSubmit={onSubmit} />
   );
@@ -1065,8 +1159,10 @@ export default function App() {
   const [sharedLink, setSharedLink] = useState(readSharedFormSync);
   const [applications, setApplications] = useState(() => {
     const stored = readStorage(STORAGE_KEYS.applications, []);
-    return Array.isArray(stored) ? stored : [];
+    return Array.isArray(stored) ? [...stored].reverse() : [];
   });
+  const [applicationsLoading, setApplicationsLoading] = useState(false);
+  const [applicationsError, setApplicationsError] = useState("");
 
   useEffect(() => {
     const onLocationChange = () => setSharedLink(readSharedFormSync());
@@ -1143,15 +1239,108 @@ export default function App() {
     };
   }, [sharedLink.compressed]);
 
-  function saveApplication(values) {
-    const current = readStorage(STORAGE_KEYS.applications, applications);
-    const next = [...(Array.isArray(current) ? current : []), { values, submittedAt: new Date().toISOString() }];
+  const refreshApplications = useCallback(async () => {
+    setApplicationsLoading(true);
+    setApplicationsError("");
     try {
-      localStorage.setItem(STORAGE_KEYS.applications, JSON.stringify(next));
-      setApplications(next);
-      return true;
-    } catch {
-      return false;
+      const response = await fetch("/api/applications");
+      if (!response.ok) {
+        if (isLocalhost() && response.status === 404) {
+          const stored = readStorage(STORAGE_KEYS.applications, []);
+          setApplications(Array.isArray(stored) ? [...stored].reverse() : []);
+          return;
+        }
+        throw new Error("Could not load applications from Vercel.");
+      }
+      const data = await response.json();
+      if (!Array.isArray(data?.applications)) {
+        throw new Error("Unexpected response while loading applications.");
+      }
+      setApplications(data.applications);
+    } catch (error) {
+      if (isLocalhost()) {
+        const stored = readStorage(STORAGE_KEYS.applications, []);
+        setApplications(Array.isArray(stored) ? [...stored].reverse() : []);
+      } else {
+        setApplicationsError(error?.message || "Could not load applications.");
+      }
+    } finally {
+      setApplicationsLoading(false);
+    }
+  }, []);
+
+  async function saveApplication(targetForm, rawValues) {
+    const preparedValues = {};
+    const fieldMeta = targetForm.fields.map(({ id, label, type }) => ({ id, label, type }));
+
+    try {
+      for (const field of targetForm.fields) {
+        const raw = rawValues[field.id];
+        if (!raw) continue;
+        if (raw instanceof File) {
+          const pathname = `resumes/${Date.now()}-${sanitizeResumeFilename(raw.name)}`;
+          const blob = await upload(pathname, raw, {
+            access: "private",
+            handleUploadUrl: "/api/upload",
+            contentType: raw.type || undefined,
+          });
+          preparedValues[field.id] = {
+            name: raw.name,
+            pathname: blob.pathname,
+            size: raw.size,
+            contentType: raw.type || blob.contentType,
+          };
+        } else {
+          preparedValues[field.id] = raw;
+        }
+      }
+
+      const response = await fetch("/api/applications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          formTitle: targetForm.title,
+          fields: fieldMeta,
+          values: preparedValues,
+        }),
+      });
+      if (!response.ok) {
+        if (isLocalhost() && response.status === 404) {
+          throw Object.assign(new Error("Local fallback"), { isLocalMissingApi: true });
+        }
+        const errData = await response.json().catch(() => null);
+        throw new Error(errData?.error || "Could not save your application.");
+      }
+      const saved = await response.json();
+      setApplications((current) => [
+        {
+          id: saved.id,
+          formTitle: targetForm.title,
+          fields: fieldMeta,
+          values: preparedValues,
+          submittedAt: saved.submittedAt || new Date().toISOString(),
+        },
+        ...current,
+      ]);
+      return;
+    } catch (error) {
+      if (isLocalhost() && (error?.isLocalMissingApi || error?.message?.includes("Failed to retrieve"))) {
+        const fallbackValues = Object.fromEntries(
+          Object.entries(rawValues).map(([key, value]) => [key, value instanceof File ? value.name : value]),
+        );
+        const record = {
+          formTitle: targetForm.title,
+          fields: fieldMeta,
+          values: fallbackValues,
+          submittedAt: new Date().toISOString(),
+        };
+        const current = readStorage(STORAGE_KEYS.applications, []);
+        const next = [...(Array.isArray(current) ? current : []), record];
+        localStorage.setItem(STORAGE_KEYS.applications, JSON.stringify(next));
+        setApplications([...next].reverse());
+        return;
+      }
+      throw error;
     }
   }
 
@@ -1167,5 +1356,13 @@ export default function App() {
     );
   }
 
-  return <Workspace applications={applications} onSubmit={saveApplication} />;
+  return (
+    <Workspace
+      applications={applications}
+      applicationsLoading={applicationsLoading}
+      applicationsError={applicationsError}
+      onRefreshApplications={refreshApplications}
+      onSubmit={saveApplication}
+    />
+  );
 }
