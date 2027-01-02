@@ -220,6 +220,10 @@ h1, h2, h3, p { margin-top: 0; }
 .record-form-tag { border-radius: 99px; padding: 2px 8px; color: #365f9e; background: #edf4ff; font-size: 8px; font-weight: 600; }
 .record-heading h3 { margin: 4px 0 0; color: #20304c; font: 700 14px "Manrope", sans-serif; }
 .record-heading time { color: #8792a2; font-size: 8px; }
+.record-heading-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.record-delete { border: 0; border-radius: 5px; padding: 3px 7px; color: #b9382f; background: #fff1f0; font-size: 8px; font-weight: 700; cursor: pointer; }
+.record-delete:hover { background: #ffe4e2; }
+.record-delete:disabled { opacity: .6; cursor: default; }
 .application-record dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin: 15px 0 0; border-top: 1px solid #eef0f4; padding-top: 13px; }
 .application-record dl div { min-width: 0; }
 .application-record dt { margin-bottom: 4px; color: #8994a4; font-size: 8px; }

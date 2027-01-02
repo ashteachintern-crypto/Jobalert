@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { get, head, list, put } from "@vercel/blob";
+import { del, get, head, list, put } from "@vercel/blob";
 import { metric } from "@vercel/functions";
 
 const VALID_TYPES = new Set(["text", "email", "tel", "url", "textarea", "file"]);
 const FIELD_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 const RESUME_PATH_PATTERN = /^resumes\/[A-Za-z0-9._-]{1,240}$/;
+const APPLICATION_ID_PATTERN = /^[0-9]+-[0-9a-f]{8}$/;
 const MAX_BODY_BYTES = 65536;
 const SAFE_DOWNLOAD_TYPES = new Set([
   "application/pdf",
@@ -279,5 +280,42 @@ export async function POST(request) {
     return json({ error: "Could not submit application." }, 500);
   } finally {
     metric("applications.duration_ms", performance.now() - startedAt, { method: "POST" });
+  }
+}
+
+export async function DELETE(request) {
+  const startedAt = performance.now();
+  try {
+    const id = new URL(request.url).searchParams.get("id") || "";
+    if (!APPLICATION_ID_PATTERN.test(id)) {
+      metric("applications.deleted", 1, { outcome: "invalid" });
+      return json({ error: "Invalid application ID." }, 400);
+    }
+
+    const appPath = `applications/${id}.json`;
+    const toDelete = [appPath];
+    const existing = await get(appPath, { access: "private" }).catch(() => null);
+    if (existing?.statusCode === 200) {
+      try {
+        const record = JSON.parse(await new Response(existing.stream).text());
+        for (const val of Object.values(record?.values || {})) {
+          if (val && typeof val === "object" && isSafeResumePath(val.pathname)) {
+            toDelete.push(val.pathname);
+          }
+        }
+      } catch {
+        // Still delete the application JSON blob even if its body could not be parsed.
+      }
+    }
+
+    await del(toDelete);
+    metric("applications.deleted", 1, { outcome: "success" });
+    return json({ deleted: id }, 200);
+  } catch (error) {
+    console.error("Failed to delete application:", error);
+    metric("applications.deleted", 1, { outcome: "error" });
+    return json({ error: "Could not delete application." }, 500);
+  } finally {
+    metric("applications.duration_ms", performance.now() - startedAt, { method: "DELETE" });
   }
 }

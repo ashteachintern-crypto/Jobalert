@@ -822,12 +822,14 @@ function AdminPage({
   applicationsLoading,
   applicationsError,
   onRefreshApplications,
+  onDeleteApplication,
   onApplicant,
 }) {
   const isLocal = isLocalhost();
   const [tab, setTab] = useState("builder");
   const [saved, setSaved] = useState(false);
   const [creatingShare, setCreatingShare] = useState(false);
+  const [deletingId, setDeletingId] = useState("");
   const [shareUrl, setShareUrl] = useState("");
   const [shareMessage, setShareMessage] = useState("");
   const shareRequestRef = useRef(0);
@@ -1082,7 +1084,25 @@ function AdminPage({
                           </div>
                           <h3>{applicantName}</h3>
                         </div>
-                        <time>{new Date(application.submittedAt).toLocaleString()}</time>
+                        <div className="record-heading-actions">
+                          <time>{new Date(application.submittedAt).toLocaleString()}</time>
+                          <button
+                            className="record-delete"
+                            type="button"
+                            disabled={deletingId === (application.id || application.submittedAt)}
+                            onClick={async () => {
+                              const key = application.id || application.submittedAt;
+                              setDeletingId(key);
+                              try {
+                                await onDeleteApplication(application);
+                              } finally {
+                                setDeletingId("");
+                              }
+                            }}
+                          >
+                            {deletingId === (application.id || application.submittedAt) ? "Removing..." : "Remove"}
+                          </button>
+                        </div>
                       </div>
                       <dl>{fieldsToShow.map((field) => {
                         const value = application.values?.[field.id];
@@ -1128,6 +1148,7 @@ function Workspace({
   applicationsLoading,
   applicationsError,
   onRefreshApplications,
+  onDeleteApplication,
   onSubmit,
 }) {
   const [admin, setAdmin] = useState(false);
@@ -1148,6 +1169,7 @@ function Workspace({
       applicationsLoading={applicationsLoading}
       applicationsError={applicationsError}
       onRefreshApplications={onRefreshApplications}
+      onDeleteApplication={onDeleteApplication}
       onApplicant={() => setAdmin(false)}
     />
   ) : (
@@ -1344,6 +1366,38 @@ export default function App() {
     }
   }
 
+  async function deleteApplication(application) {
+    setApplicationsError("");
+    if (application.id) {
+      try {
+        const response = await fetch(`/api/applications?id=${encodeURIComponent(application.id)}`, {
+          method: "DELETE",
+        });
+        if (!response.ok) {
+          if (isLocalhost() && response.status === 404) {
+            throw Object.assign(new Error("Local fallback"), { isLocalMissingApi: true });
+          }
+          throw new Error("Could not remove application.");
+        }
+        setApplications((current) => current.filter((item) => item.id !== application.id));
+        return;
+      } catch (error) {
+        if (!isLocalhost() || !error?.isLocalMissingApi) {
+          setApplicationsError(error?.message || "Could not remove application.");
+          return;
+        }
+      }
+    }
+    const stored = readStorage(STORAGE_KEYS.applications, []);
+    const remaining = (Array.isArray(stored) ? stored : []).filter(
+      (item) => item.submittedAt !== application.submittedAt,
+    );
+    localStorage.setItem(STORAGE_KEYS.applications, JSON.stringify(remaining));
+    setApplications((current) =>
+      current.filter((item) => item.submittedAt !== application.submittedAt),
+    );
+  }
+
   if (sharedLink.isShared) {
     if (sharedLink.loading) {
       return <main className="shared-page" aria-busy="true"><div className="shared-sheet" /></main>;
@@ -1362,6 +1416,7 @@ export default function App() {
       applicationsLoading={applicationsLoading}
       applicationsError={applicationsError}
       onRefreshApplications={refreshApplications}
+      onDeleteApplication={deleteApplication}
       onSubmit={saveApplication}
     />
   );
